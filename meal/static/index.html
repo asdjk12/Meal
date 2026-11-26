@@ -134,7 +134,7 @@ function renderResult(b, data, label, source) {
       </table>`;
   }
   if (items.length) b.innerHTML += `<div class="save">
-      <label>保质期（可不填）<input type="date" class="exp"></label>
+      <label>保质期（不填则自动估算）<input type="date" class="exp"></label>
       <button class="saveBtn">全部存入仓库</button><span class="status"></span></div>`;
   if (data.preview) b.innerHTML += `<img class="det" src="${data.preview}" alt="检测框">`;
   const { preview, ...raw } = data;   // 预览图是 base64，太长，不放进 JSON 展示
@@ -156,7 +156,8 @@ async function saveToPantry(b, items, source) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || res.statusText);
     status.className = "status ok";
-    status.innerHTML = `已存入 ${data.items.length} 条 · <a href="/pantry">去仓库看看</a>`;
+    const auto = data.auto_expiry?.length ? ` · 自动估算保质期：${esc(data.auto_expiry.join("、"))}` : "";
+    status.innerHTML = `已存入 ${data.items.length} 条${auto} · <a href="/pantry">去仓库看看</a>`;
   } catch (e) {
     btn.disabled = false;
     status.className = "status err";

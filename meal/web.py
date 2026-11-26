@@ -21,9 +21,12 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
+from .agent import build_agent
 from .deepseek_client import DeepSeekError
 from .ingredients import parse_from_text, recognize_from_image_with_preview
-from .database import Pantry, item_to_dict
+from .database import Pantry, ShelfLifeBook, item_to_dict, shelf_life_to_dict
+from .shelf_life import Estimator, estimate_with_llm, fill_expiry
+from .tool_use import FatalToolError, ToolContext
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
@@ -103,6 +106,16 @@ def get_pantry() -> Pantry:
     return Pantry()
 
 
+@lru_cache(maxsize=1)
+def get_shelf_life_book() -> ShelfLifeBook:
+    return ShelfLifeBook(get_pantry().engine)
+
+
+def get_estimator() -> Estimator:
+    """表里没有的食材用它估算保质期。测试时用 app.dependency_overrides 换掉。"""
+    return estimate_with_llm
+
+
 class PantryItemIn(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     quantity: float | None = Field(default=None, ge=0)
@@ -150,9 +163,17 @@ def pantry_expiring(days: int = 3, pantry: Pantry = Depends(get_pantry)) -> dict
 
 
 @app.post("/api/pantry")
-def pantry_add(body: PantryAddIn, pantry: Pantry = Depends(get_pantry)) -> dict:
-    added = _bad_request(lambda: [pantry.add(**i.model_dump(), source=body.source) for i in body.items])
-    return {"items": [item_to_dict(i) for i in added]}
+def pantry_add(body: PantryAddIn, pantry: Pantry = Depends(get_pantry),
+               book: ShelfLifeBook = Depends(get_shelf_life_book),
+               estimator: Estimator = Depends(get_estimator)) -> dict:
+    """入库。没填保质期的条目自动按 今天 + 保质期表里的天数 填上（表里没有就先问 LLM）。
+
+    auto_expiry：被自动填了保质期的名称；LLM 失败时这些条目保质期留空，照样入库。
+    """
+    items = [i.model_dump() for i in body.items]
+    auto = fill_expiry(items, book, estimator)
+    added = _bad_request(lambda: [pantry.add(**i, source=body.source) for i in items])
+    return {"items": [item_to_dict(i) for i in added], "auto_expiry": auto}
 
 
 @app.patch("/api/pantry/{item_id}")
@@ -175,9 +196,58 @@ def pantry_consume(body: ConsumeIn, pantry: Pantry = Depends(get_pantry)) -> dic
     return _bad_request(lambda: pantry.consume(body.name, body.quantity, body.unit))
 
 
+# ---------- 保质期表 ----------
+
+class ShelfLifeIn(BaseModel):
+    days: int = Field(ge=1, le=3650)
+    storage: Literal["常温", "冷藏", "冷冻"] | None = None
+
+
+@app.get("/api/shelf-life")
+def shelf_life_list(book: ShelfLifeBook = Depends(get_shelf_life_book)) -> dict:
+    return {"items": [shelf_life_to_dict(r) for r in book.list()]}
+
+
+@app.put("/api/shelf-life/{name}")
+def shelf_life_set(name: str, body: ShelfLifeIn, book: ShelfLifeBook = Depends(get_shelf_life_book)) -> dict:
+    """手动设置某种食材能放几天（之后 LLM 不会覆盖）。只影响以后入库的批次。"""
+    return shelf_life_to_dict(_bad_request(lambda: book.set_manual(name, body.days, body.storage)))
+
+
+@app.delete("/api/shelf-life/{name}")
+def shelf_life_delete(name: str, book: ShelfLifeBook = Depends(get_shelf_life_book)) -> dict:
+    """删掉后，下次入库这种食材会重新问 LLM。"""
+    if not book.delete(name):
+        raise HTTPException(404, "保质期表里没有这种食材")
+    return {"ok": True}
+
+
 def _bad_request(fn):
     """仓库层参数校验失败（ValueError）转成 400。"""
     try:
         return fn()
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+# ---------- Agent：模型通过工具查库存后回答 ----------
+
+class AgentChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+@lru_cache(maxsize=1)
+def get_agent():
+    return build_agent()
+
+
+@app.post("/api/agent/chat")
+def agent_chat(body: AgentChatIn) -> dict:
+    """单轮对话。返回回答和每次工具调用的记录（tool_calls），方便核对模型查了什么。"""
+    ctx = ToolContext(pantry_provider=get_pantry)
+    try:
+        return get_agent().run(body.message, ctx).to_dict()
+    except FatalToolError as e:
+        raise HTTPException(503, str(e))
+    except DeepSeekError as e:
+        raise HTTPException(502, str(e))

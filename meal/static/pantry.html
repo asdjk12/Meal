@@ -46,7 +46,7 @@
       <input name="quantity" class="qty" type="number" min="0" step="any" placeholder="数量">
       <input name="unit" class="unit" placeholder="单位">
       <select name="category" id="addCategory"></select>
-      <label class="muted">保质期 <input name="expires_at" type="date"></label>
+      <label class="muted">保质期 <input name="expires_at" type="date" title="不填则按保质期表自动估算"></label>
       <button class="primary">入库</button>
     </form>
   </div>
@@ -60,8 +60,16 @@
       </div>
     </div>
     <table>
-      <thead><tr><th>名称</th><th>数量</th><th>分类</th><th>保质期</th><th>来源</th><th></th></tr></thead>
+      <thead><tr><th>名称</th><th>数量</th><th>分类</th><th>入库时间</th><th>保质期</th><th>来源</th><th></th></tr></thead>
       <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="card">
+    <h3>保质期表（<span id="shelfCount">0</span> 种）</h3>
+    <div class="muted" style="font-size:13px;margin-bottom:10px">入库时没填保质期，就用 入库日期 + 这里的天数。表里没有的食材会先问 LLM 再记下来；改过的标为"手动"，LLM 不会再覆盖。修改只影响以后入库的批次。</div>
+    <table>
+      <thead><tr><th>名称</th><th>能放几天</th><th>保存方式</th><th>来源</th><th></th></tr></thead>
+      <tbody id="shelfRows"></tbody>
     </table>
   </div>
 </main>
@@ -99,6 +107,50 @@ async function api(path, opts = {}) {
   return data;
 }
 
+function fmtTime(s) {
+  if (!s) return "—";
+  const d = new Date(s);
+  if (isNaN(d)) return esc(s);
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function loadShelf() {
+  try {
+    const { items } = await api("/api/shelf-life");
+    $("shelfCount").textContent = items.length;
+    $("shelfRows").innerHTML = items.length ? items.map(s => `<tr>
+        <td>${esc(s.name)}</td><td>${s.days} 天</td><td>${esc(s.storage ?? "—")}</td>
+        <td class="muted">${s.source === "manual" ? "手动" : "LLM 估算"}</td>
+        <td class="actions">
+          <button data-act="edit" data-name="${esc(s.name)}" data-days="${s.days}" data-storage="${esc(s.storage ?? "")}">改天数</button>
+          <button data-act="del" data-name="${esc(s.name)}" class="danger">删除</button>
+        </td></tr>`).join("")
+      : '<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">还没有记录，入库时会自动添加</td></tr>';
+  } catch (e) { say("保质期表加载失败：" + e.message, true); }
+}
+
+$("shelfRows").onclick = async e => {
+  const btn = e.target.closest("button[data-act]");
+  if (!btn) return;
+  const name = btn.dataset.name, path = `/api/shelf-life/${encodeURIComponent(name)}`;
+  try {
+    if (btn.dataset.act === "del") {
+      if (!confirm(`从保质期表删除 ${name}？下次入库会重新问 LLM。`)) return;
+      await api(path, { method: "DELETE" });
+      say(`已从保质期表删除：${name}`);
+    } else {
+      const v = prompt(`${name} 能放几天？（1–3650 的整数）`, btn.dataset.days);
+      if (v === null) return;
+      const days = Number(v);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error(`天数不是 1–3650 的整数：${v}`);
+      await api(path, { method: "PUT", body: JSON.stringify({ days, storage: btn.dataset.storage || null }) });
+      say(`已修改：${name} 能放 ${days} 天`);
+    }
+    loadShelf();
+  } catch (err) { say("操作失败：" + err.message, true); }
+};
+
 function expiryTag(i) {
   if (!i.expires_at) return '<span class="muted">—</span>';
   const d = i.days_left;
@@ -117,6 +169,7 @@ async function load() {
         <td>${esc(i.name)}${i.note ? `<div class="muted" style="font-size:12px">${esc(i.note)}</div>` : ""}</td>
         <td>${num(i.quantity)} ${esc(i.unit ?? "")}</td>
         <td>${esc(i.category)}</td>
+        <td class="muted">${fmtTime(i.added_at)}</td>
         <td>${expiryTag(i)}</td>
         <td class="muted">${SOURCE[i.source] ?? esc(i.source)}</td>
         <td class="actions">
@@ -124,7 +177,7 @@ async function load() {
           <button data-act="edit" data-id="${i.id}">改数量</button>
           <button data-act="del" data-id="${i.id}" class="danger">删除</button>
         </td></tr>`).join("")
-      : '<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">仓库是空的</td></tr>';
+      : '<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">仓库是空的</td></tr>';
     window._items = Object.fromEntries(items.map(i => [i.id, i]));
   } catch (e) { say("加载失败：" + e.message, true); }
 }
@@ -136,10 +189,10 @@ $("addForm").onsubmit = async e => {
     quantity: f.quantity === "" ? null : Number(f.quantity),
     unit: f.unit.trim() || null, expires_at: f.expires_at || null };
   try {
-    await api("/api/pantry", { method: "POST", body: JSON.stringify({ items: [item], source: "manual" }) });
-    say(`已入库：${item.name}`);
+    const r = await api("/api/pantry", { method: "POST", body: JSON.stringify({ items: [item], source: "manual" }) });
+    say(`已入库：${item.name}${r.auto_expiry.length ? "（保质期为自动估算）" : ""}`);
     e.target.reset(); $("addCategory").value = "其他";
-    load();
+    load(); loadShelf();
   } catch (err) { say("入库失败：" + err.message, true); }
 };
 
@@ -174,6 +227,7 @@ let t;
 $("search").oninput = () => { clearTimeout(t); t = setTimeout(load, 250); };
 $("filterCategory").onchange = load;
 load();
+loadShelf();
 </script>
 </body>
 </html>

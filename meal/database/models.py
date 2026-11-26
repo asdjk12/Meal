@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Float, Index, String, Text, func
+from sqlalchemy import Date, DateTime, Float, Index, Integer, String, Text, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -36,3 +36,20 @@ class PantryItem(Base):
         Index("ix_pantry_name_unit", "name", "unit"),
         Index("ix_pantry_expires_at", "expires_at"),
     )
+
+
+class ShelfLife(Base):
+    """保质期表：每种食材从入库起大概能放几天。
+
+    入库时没填保质期，就用 入库日期 + days 作为保质期；表里没有的食材先问 LLM，再记进来。
+    source = llm（模型估算）/ manual（用户改过；模型永远不会覆盖它）。
+    """
+
+    __tablename__ = "shelf_life"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    days: Mapped[int] = mapped_column(Integer)
+    storage: Mapped[str | None] = mapped_column(String(16))           # 常温 / 冷藏 / 冷冻
+    source: Mapped[str] = mapped_column(String(16), default="llm")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

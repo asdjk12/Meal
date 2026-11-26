@@ -137,6 +137,24 @@ class Pantry:
             "batches": r.batches,
         } for r in rows]
 
+    def stock(self, category: str | None = None) -> list[dict[str, Any]]:
+        """按 名称+单位 汇总库存（给 agent 用），不考虑保质期。
+
+        quantity 为 None 表示至少一批数量未知。按分类、名称排序。
+        """
+        groups: dict[tuple[str, str | None], list[PantryItem]] = {}
+        for item in self.list(category=category):
+            groups.setdefault((item.name, item.unit), []).append(item)
+
+        rows = [{
+            "name": name, "unit": unit, "category": batches[0].category,
+            "quantity": _sum_quantity(batches),
+            "notes": list(dict.fromkeys(b.note for b in batches if b.note)),
+        } for (name, unit), batches in groups.items()]
+        order = {c: i for i, c in enumerate(CATEGORIES)}
+        rows.sort(key=lambda r: (order.get(r["category"], len(order)), r["name"], r["unit"] or ""))
+        return rows
+
     # ---------- 修改 / 删除 ----------
 
     def update(self, item_id: int, **fields: Any) -> PantryItem | None:
@@ -213,6 +231,13 @@ class Pantry:
 def _eq(col, value):
     """value 为 None 时生成 IS NULL，否则 = value。"""
     return col.is_(None) if value is None else col == value
+
+
+def _sum_quantity(batches: list[PantryItem]) -> float | None:
+    """任一批数量未知 = None。"""
+    if any(b.quantity is None for b in batches):
+        return None
+    return float(sum(b.quantity for b in batches))
 
 
 def _iso(v: Any) -> str | None:

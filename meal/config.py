@@ -11,6 +11,14 @@ DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.co
 TEXT_MODEL = os.environ.get("MEAL_TEXT_MODEL", "deepseek-flash")
 REQUEST_TIMEOUT = float(os.environ.get("MEAL_REQUEST_TIMEOUT", "120"))
 
+# ---------- 保质期估算 ----------
+SHELF_LIFE_MODEL = os.environ.get("MEAL_SHELF_LIFE_MODEL", "deepseek-flash")
+
+# ---------- Agent（工具调用） ----------
+AGENT_MODEL = os.environ.get("MEAL_AGENT_MODEL", "deepseek-flash")
+AGENT_THINKING = os.environ.get("MEAL_AGENT_THINKING", "0") == "1"   # 默认关闭思考，更快更省
+AGENT_MAX_TURNS = int(os.environ.get("MEAL_AGENT_MAX_TURNS", "5"))
+
 # ---------- 食材仓库：PostgreSQL（docker-compose.yml） ----------
 DATABASE_URL = os.environ.get(
     "MEAL_DATABASE_URL", "postgresql+psycopg://meal:meal@127.0.0.1:5432/meal")

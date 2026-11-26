@@ -42,6 +42,7 @@ API：`POST /api/ingredients/text` `{"text": "..."}`；`POST /api/ingredients/im
 
 - 一行 = 一批食材：名称、数量、单位、分类、保质期（可空）、来源（text / image / manual）、备注。
 - 入库时名称、单位、保质期都相同就合并数量，否则新开一批（同样是鸡蛋，不同保质期分开记）。
+- 入库时间自动记录（`added_at`）。没填保质期时自动估算，见下面的“保质期表”。
 - 消耗时先扣保质期最近的批次，扣到 0 自动删除；不填数量 = 全部用完。
 - 不做单位换算：斤 和 克 分开记。
 
@@ -63,17 +64,30 @@ docker compose down -v        # 删除容器和全部数据
 ### 页面和 API
 
 - http://localhost:8000/pantry ：仓库页面，可手动入库、搜索、用掉、改数量、删除。
-- 录入页的识别结果下面有"全部存入仓库"按钮，可顺便填保质期。
+- 录入页的识别结果下面有"全部存入仓库"按钮，可顺便填保质期（不填则自动估算）。
 
 | 接口 | 说明 |
 |---|---|
 | `GET /api/pantry?category=&name=` | 库存列表，按保质期排序 |
 | `GET /api/pantry/summary` | 按 名称+单位 汇总 |
 | `GET /api/pantry/expiring?days=3` | 已过期或 N 天内过期 |
-| `POST /api/pantry` | 入库：`{"items": [{"name", "quantity", "unit", "category", "expires_at"}], "source": "text"}` |
+| `POST /api/pantry` | 入库：`{"items": [{"name", "quantity", "unit", "category", "expires_at"}], "source": "text"}`；响应里 `auto_expiry` 是被自动填了保质期的名称 |
+| `GET /api/shelf-life` | 保质期表 |
+| `PUT /api/shelf-life/{name}` | 手动设置能放几天：`{"days": 7, "storage": "冷藏"}`，之后 LLM 不会覆盖 |
+| `DELETE /api/shelf-life/{name}` | 从保质期表删除，下次入库重新问 LLM |
 | `PATCH /api/pantry/{id}` | 修改某一批（只传要改的字段） |
 | `DELETE /api/pantry/{id}` | 删除某一批 |
 | `POST /api/pantry/consume` | 消耗：`{"name": "鸡蛋", "quantity": 2, "unit": "个"}` |
+
+### 保质期表
+
+入库时没填保质期，就用 **入库日期 + 这种食材能放几天** 作为保质期。“能放几天”记在数据库的 `shelf_life` 表里（代码在 [meal/shelf_life.py](meal/shelf_life.py)、[meal/database/shelf_life.py](meal/database/shelf_life.py)）：
+
+1. 先查表，表里有就直接用；
+2. 表里没有的食材，一次请求全部发给 DeepSeek 估算（按家庭常见保存方式，给保守的整数天数和 常温/冷藏/冷冻），结果记进表里，下次同名食材不再问；
+3. LLM 调用失败不影响入库：那几样保质期留空，也不记进表，下次入库再问。
+
+仓库页底部可以查看和修改这张表。改过的标记为“手动”，LLM 不会覆盖；修改只影响以后入库的批次。表按名称匹配，名称写法不同（番茄 / 西红柿）会被当成两种食材。`shelf_life` 表会在第一次连接时自动创建，已有数据库不用手动建表。
 
 单元测试默认用内存 SQLite，不需要启动 Docker；设置 `MEAL_TEST_DATABASE_URL` 可在真实 PostgreSQL 上跑（会清空表）。
 
@@ -82,7 +96,31 @@ docker compose down -v        # 删除容器和全部数据
 ```bash
 python -m meal image fruits.jpg --save detected.jpg
 python -m meal text "两个番茄、半斤五花肉、几个鸡蛋"
+python -m meal ask "三天内要吃掉什么？"
 python -m unittest discover -s tests -t .
 ```
 
-可选环境变量：`MEAL_YOLO_WEIGHTS`（权重路径）、`MEAL_YOLO_CONF`（置信度阈值，默认 0.3）、`MEAL_TEXT_MODEL`、`MEAL_REQUEST_TIMEOUT`。
+可选环境变量：`MEAL_YOLO_WEIGHTS`（权重路径）、`MEAL_YOLO_CONF`（置信度阈值，默认 0.3）、`MEAL_TEXT_MODEL`、`MEAL_REQUEST_TIMEOUT`、`MEAL_AGENT_MODEL`（默认 deepseek-flash）、`MEAL_AGENT_THINKING`（设为 1 开启思考，默认关）、`MEAL_AGENT_MAX_TURNS`（默认 5）、`MEAL_SHELF_LIFE_MODEL`（保质期估算用的模型，默认 deepseek-flash）。
+
+## 第三步：Agent 用工具查库存
+
+模型自己决定什么时候调用工具查数据库，再根据查询结果回答。目前只有一个只读工具 `pantry_list`，还不生成菜谱。
+
+工具层在 [meal/tool_use/](meal/tool_use/)，结构参照 Claude Code：
+
+| 文件 | 作用 |
+|---|---|
+| `base.py` | `Tool` 基类（名称、说明、Pydantic 输入/输出、`read_only` / `destructive` 标记）、`ToolCall`、`ToolContext`、`ToolResult` |
+| `registry.py` | 登记工具，导出给模型的 schema（支持 `pantry_*` 这样的通配符） |
+| `permissions.py` | 权限：deny → ask → allow；默认只读工具放行，其他需要用户确认（目前没有确认界面，一律拒绝） |
+| `hooks.py` | 执行前（可拦截）/ 执行后（日志）钩子 |
+| `executor.py` | 唯一执行入口：查找 → 校验 → 钩子 → 权限 → 执行 → 截断 → 钩子 |
+| `tools/` | 具体工具，新增工具写在这里并加进 `BUILTIN_TOOLS` |
+
+错误分两种：普通失败（参数错、工具不存在、`ToolError`）作为工具结果返回给模型，让它自己修正；`FatalToolError`（如数据库连不上）中止整个对话，接口返回 503，避免模型在没有数据时编造库存。
+
+agent 循环在 [meal/agent/](meal/agent/)，只认识模型接口和 `ToolExecutor`，加工具不用改循环。
+
+`pantry_list` 按 名称+单位 汇总数量，可按分类筛选，暂不考虑保质期；不支持按名称搜索：库里可能是"西红柿"而用户问"番茄"，交给模型自己对照。
+
+API：`POST /api/agent/chat` `{"message": "..."}`，返回 `answer`、`status`（`success` / `error_max_turns`）和 `tool_calls`（每次调用的参数和结果）。需要 `DEEPSEEK_API_KEY`。
