@@ -1,0 +1,28 @@
+# 本地开发用的 PostgreSQL。
+#   启动：docker compose up -d
+#   停止：docker compose stop          （数据保留）
+#   彻底删除（含数据）：docker compose down -v
+#
+# 账号密码只用于本机开发；端口只绑定 127.0.0.1，局域网访问不到。
+services:
+  db:
+    image: postgres:17
+    container_name: meal-db
+    environment:
+      POSTGRES_USER: meal
+      POSTGRES_PASSWORD: meal
+      POSTGRES_DB: meal
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${MEAL_DB_PORT:-5432}:5432"
+    volumes:
+      - meal-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U meal -d meal"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  meal-pgdata:

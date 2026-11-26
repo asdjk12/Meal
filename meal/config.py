@@ -11,6 +11,10 @@ DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.co
 TEXT_MODEL = os.environ.get("MEAL_TEXT_MODEL", "deepseek-flash")
 REQUEST_TIMEOUT = float(os.environ.get("MEAL_REQUEST_TIMEOUT", "120"))
 
+# ---------- 食材仓库：PostgreSQL（docker-compose.yml） ----------
+DATABASE_URL = os.environ.get(
+    "MEAL_DATABASE_URL", "postgresql+psycopg://meal:meal@127.0.0.1:5432/meal")
+
 # ---------- 图片录入：本地 YOLO 果蔬检测 ----------
 YOLO_WEIGHTS = Path(os.environ.get(
     "MEAL_YOLO_WEIGHTS", PROJECT_ROOT / "weight" / "fruit_vegetable_yolov8m.pt"))

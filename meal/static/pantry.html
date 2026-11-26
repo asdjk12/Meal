@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meal · 食材仓库</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #f7f7f8; color: #1f2329;
+  }
+  header { padding: 14px 20px; border-bottom: 1px solid #e5e6eb; background: #fff; font-weight: 600; display: flex; gap: 18px; align-items: baseline; }
+  header a { font-weight: 400; font-size: 14px; color: #4d6bfe; text-decoration: none; }
+  main { max-width: 960px; margin: 0 auto; padding: 20px; }
+  .card { background: #fff; border: 1px solid #e5e6eb; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .card h3 { margin: 0 0 12px; font-size: 15px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input, select { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid #dcdfe6; border-radius: 6px; background: #fff; }
+  input.qty { width: 80px; } input.unit { width: 70px; }
+  button { font: inherit; font-size: 14px; padding: 6px 12px; border: none; border-radius: 6px; cursor: pointer; background: #f2f3f5; }
+  button.primary { background: #4d6bfe; color: #fff; }
+  button.danger { color: #f53f3f; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #f2f3f5; }
+  th { color: #86909c; font-weight: 500; }
+  td.actions { white-space: nowrap; text-align: right; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+  .exp-over { background: #ffece8; color: #f53f3f; }
+  .exp-soon { background: #fff3e8; color: #ff7d00; }
+  .exp-ok { background: #e8ffea; color: #00b42a; }
+  .muted { color: #86909c; }
+  #msg { min-height: 20px; font-size: 13px; margin-bottom: 8px; }
+  #msg.error { color: #f53f3f; }
+</style>
+</head>
+<body>
+<header>Meal 食材仓库 <a href="/">← 食材录入</a></header>
+<main>
+  <div id="msg"></div>
+
+  <div class="card">
+    <h3>手动入库</h3>
+    <form class="row" id="addForm">
+      <input name="name" placeholder="名称，如 鸡蛋" required maxlength="64">
+      <input name="quantity" class="qty" type="number" min="0" step="any" placeholder="数量">
+      <input name="unit" class="unit" placeholder="单位">
+      <select name="category" id="addCategory"></select>
+      <label class="muted">保质期 <input name="expires_at" type="date"></label>
+      <button class="primary">入库</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+      <h3 style="margin: 0;">库存（<span id="count">0</span> 批）</h3>
+      <div class="row">
+        <input id="search" placeholder="搜索名称">
+        <select id="filterCategory"><option value="">全部分类</option></select>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>名称</th><th>数量</th><th>分类</th><th>保质期</th><th>来源</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+const CATEGORIES = ["蔬菜", "水果", "肉类", "水产", "蛋奶", "豆制品", "主食", "调料", "其他"];
+const SOURCE = { text: "文字", image: "图片", manual: "手动" };
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+// 解析用户输入的数量：空 = null；不是非负数字就报错（避免 NaN 被当成 null = "全部用完"）
+function qty(v) {
+  if (v.trim() === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`数量不是有效数字：${v}`);
+  return n;
+}
+const num = n => n == null ? "?" : (Number.isInteger(n) ? n : +n.toFixed(2));
+
+for (const sel of [$("addCategory"), $("filterCategory")])
+  sel.innerHTML += CATEGORIES.map(c => `<option>${c}</option>`).join("");
+$("addCategory").value = "其他";
+
+function say(text, isError = false) {
+  $("msg").textContent = text;
+  $("msg").className = isError ? "error" : "";
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const d = data.detail;
+    throw new Error(Array.isArray(d) ? d.map(x => x.msg).join("；") : (d || res.statusText));
+  }
+  return data;
+}
+
+function expiryTag(i) {
+  if (!i.expires_at) return '<span class="muted">—</span>';
+  const d = i.days_left;
+  const [cls, txt] = d < 0 ? ["exp-over", `过期 ${-d} 天`] : d <= 3 ? ["exp-soon", d === 0 ? "今天到期" : `剩 ${d} 天`] : ["exp-ok", `剩 ${d} 天`];
+  return `${esc(i.expires_at)} <span class="tag ${cls}">${txt}</span>`;
+}
+
+async function load() {
+  const q = new URLSearchParams();
+  if ($("search").value.trim()) q.set("name", $("search").value.trim());
+  if ($("filterCategory").value) q.set("category", $("filterCategory").value);
+  try {
+    const { items } = await api("/api/pantry?" + q);
+    $("count").textContent = items.length;
+    $("rows").innerHTML = items.length ? items.map(i => `<tr>
+        <td>${esc(i.name)}${i.note ? `<div class="muted" style="font-size:12px">${esc(i.note)}</div>` : ""}</td>
+        <td>${num(i.quantity)} ${esc(i.unit ?? "")}</td>
+        <td>${esc(i.category)}</td>
+        <td>${expiryTag(i)}</td>
+        <td class="muted">${SOURCE[i.source] ?? esc(i.source)}</td>
+        <td class="actions">
+          <button data-act="use" data-id="${i.id}">用掉</button>
+          <button data-act="edit" data-id="${i.id}">改数量</button>
+          <button data-act="del" data-id="${i.id}" class="danger">删除</button>
+        </td></tr>`).join("")
+      : '<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">仓库是空的</td></tr>';
+    window._items = Object.fromEntries(items.map(i => [i.id, i]));
+  } catch (e) { say("加载失败：" + e.message, true); }
+}
+
+$("addForm").onsubmit = async e => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  const item = { name: f.name.trim(), category: f.category,
+    quantity: f.quantity === "" ? null : Number(f.quantity),
+    unit: f.unit.trim() || null, expires_at: f.expires_at || null };
+  try {
+    await api("/api/pantry", { method: "POST", body: JSON.stringify({ items: [item], source: "manual" }) });
+    say(`已入库：${item.name}`);
+    e.target.reset(); $("addCategory").value = "其他";
+    load();
+  } catch (err) { say("入库失败：" + err.message, true); }
+};
+
+$("rows").onclick = async e => {
+  const btn = e.target.closest("button[data-act]");
+  if (!btn) return;
+  const i = window._items[btn.dataset.id];
+  try {
+    if (btn.dataset.act === "del") {
+      if (!confirm(`删除这批 ${i.name}？`)) return;
+      await api(`/api/pantry/${i.id}`, { method: "DELETE" });
+      say(`已删除：${i.name}`);
+    } else if (btn.dataset.act === "edit") {
+      const v = prompt(`${i.name} 的新数量（${i.unit ?? "无单位"}，留空 = 未知）`, i.quantity ?? "");
+      if (v === null) return;
+      await api(`/api/pantry/${i.id}`, { method: "PATCH", body: JSON.stringify({ quantity: qty(v) }) });
+      say(`已修改：${i.name}`);
+    } else {
+      // 按名称+单位消耗：先过期的批次先扣
+      const v = prompt(`用掉多少 ${i.name}（${i.unit ?? "无单位"}）？留空 = 全部用完`, "");
+      if (v === null) return;
+      const r = await api("/api/pantry/consume", { method: "POST",
+        body: JSON.stringify({ name: i.name, unit: i.unit, quantity: qty(v) }) });
+      say(r.consumed == null ? `${i.name} 已全部用完`
+        : `用掉 ${num(r.consumed)} ${i.unit ?? ""}${r.shortage > 0 ? `，库存不够，还差 ${num(r.shortage)}` : ""}`);
+    }
+    load();
+  } catch (err) { say("操作失败：" + err.message, true); }
+};
+
+let t;
+$("search").oninput = () => { clearTimeout(t); t = setTimeout(load, 250); };
+$("filterCategory").onchange = load;
+load();
+</script>
+</body>
+</html>
