@@ -1,7 +1,7 @@
 """ToolExecutor：所有工具调用的唯一入口。
 
 一次调用的流程（参照 Claude Code）：
-    查找工具 → 解析并校验参数 → before 钩子 → 权限检查 → 执行
+    查找工具 → 解析并校验参数 → before 钩子 → 权限检查（可能返回 pending，等用户确认）→ 执行
     → 转成给模型的文字并截断 → after 钩子 → ToolResult
 
 除了 FatalToolError，任何失败都变成 ok=False 的 ToolResult 返回给模型，让它自己调整；
@@ -40,7 +40,8 @@ class ToolExecutor:
         start = time.perf_counter()
         result = self._execute(call, ctx)
         result.duration_ms = round((time.perf_counter() - start) * 1000)
-        self.hooks.run_after(call, result, ctx)
+        if not result.pending:   # 等确认的调用还没执行，确认后执行那次再跑 after 钩子
+            self.hooks.run_after(call, result, ctx)
         return result
 
     def _execute(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
@@ -69,7 +70,18 @@ class ToolExecutor:
             return fail(f"调用被拦截：{reason}", args_dict)
 
         # 4. 权限
-        decision = self.permissions.check(tool, args, ctx)
+        decision = self.permissions.check(tool, args, ctx, call.id)
+        if decision.behavior == "ask":
+            try:
+                confirm = tool.describe(args, ctx)
+            except FatalToolError:
+                raise
+            except Exception:
+                log.exception("工具 %s 生成确认说明出错", tool.name)
+                confirm = Tool.describe(tool, args, ctx)
+            return ToolResult(call.id, tool.name, ok=False, model_text="", arguments=args_dict,
+                              pending=True, confirm=confirm,
+                              can_always_allow=self.permissions.can_always_allow(tool))
         if decision.behavior != "allow":
             return fail(decision.reason or "没有权限", args_dict)
 

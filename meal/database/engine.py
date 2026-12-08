@@ -20,6 +20,8 @@ def make_engine(url: str | None = None) -> Engine:
         # 内存 SQLite：所有连接共用一个，否则每个连接都是一个空库
         engine = create_engine(url, connect_args={"check_same_thread": False}, poolclass=StaticPool)
     else:
-        engine = create_engine(url, pool_pre_ping=True)
+        # connect_timeout：数据库没启动时有的 Windows 机器上连接会一直挂着，几秒后报错转成 503
+        connect_args = {"connect_timeout": config.DB_CONNECT_TIMEOUT} if url.startswith("postgresql") else {}
+        engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
     Base.metadata.create_all(engine)
     return engine

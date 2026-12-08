@@ -5,18 +5,18 @@
     permissions.py  PermissionPolicy：deny → ask → allow
     hooks.py        Hooks：执行前后的钩子
     executor.py     ToolExecutor：唯一的执行入口
-    tools/          具体工具（目前只有 pantry_list）
+    tools/          具体工具
 """
 
 from .base import FatalToolError, Tool, ToolCall, ToolContext, ToolError, ToolResult
 from .executor import ToolExecutor
 from .hooks import Hooks, log_tool_call
-from .permissions import PermissionDecision, PermissionPolicy
+from .permissions import USER_DENIED, Approvals, PermissionDecision, PermissionPolicy
 from .registry import ToolRegistry
 from .tools import default_registry
 
 __all__ = [
-    "FatalToolError", "Hooks", "PermissionDecision", "PermissionPolicy", "Tool", "ToolCall",
+    "USER_DENIED", "Approvals", "FatalToolError", "Hooks", "PermissionDecision", "PermissionPolicy", "Tool", "ToolCall",
     "ToolContext", "ToolError", "ToolExecutor", "ToolRegistry", "ToolResult",
     "default_registry", "log_tool_call",
 ]

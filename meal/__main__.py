@@ -2,7 +2,9 @@
 
     python -m meal image 果蔬.jpg [--save 检测结果.jpg]
     python -m meal text "两个西红柿，半斤五花肉，还有几个鸡蛋"
-    python -m meal ask "家里还有什么菜？"      （agent 查库存后回答，需要数据库和 DEEPSEEK_API_KEY）
+    python -m meal ask "家里还有什么菜？"      （agent 用工具查询 / 改动库存，需要数据库和 DEEPSEEK_API_KEY）
+    python -m meal ask "刚买了两斤土豆"
+    python -m meal ask "存进去" --image 果蔬.jpg
 """
 
 import argparse
@@ -27,10 +29,11 @@ def main() -> None:
 
     p_ask = sub.add_parser("ask", help="问 agent（会调用工具查库存）")
     p_ask.add_argument("question")
+    p_ask.add_argument("--image", action="append", default=[], help="附带图片，可以重复传多张")
 
     args = parser.parse_args()
     if args.mode == "ask":
-        _ask(args.question)
+        _ask(args.question, args.image)
         return
     if args.mode == "image":
         items, preview = recognize_from_image_with_preview(args.path)
@@ -42,16 +45,23 @@ def main() -> None:
     print(json.dumps([i.to_dict() for i in items], ensure_ascii=False, indent=2))
 
 
-def _ask(question: str) -> None:
+def _ask(question: str, image_paths: list[str]) -> None:
     from functools import lru_cache
+    from pathlib import Path
 
     from .agent import build_agent
-    from .database import Pantry
+    from .database import Pantry, ShelfLifeBook
     from .deepseek_client import DeepSeekError
+    from .shelf_life import estimate_with_llm
     from .tool_use import FatalToolError, ToolContext
 
+    pantry = lru_cache(maxsize=1)(Pantry)
+    images = {f"img{i}": Path(p).read_bytes() for i, p in enumerate(image_paths, 1)}
+    ctx = ToolContext(pantry_provider=pantry, shelf_life_provider=lambda: ShelfLifeBook(pantry().engine),
+                      estimator=estimate_with_llm, images=images)
+    text = " ".join(f"[图片 {i}]" for i in images) + "\n" + question if images else question
     try:
-        result = build_agent().run(question, ToolContext(pantry_provider=lru_cache(maxsize=1)(Pantry)))
+        result = build_agent().run(text.strip(), ctx)
     except (FatalToolError, DeepSeekError) as e:
         sys.exit(f"出错：{e}")
     for r in result.tool_results:

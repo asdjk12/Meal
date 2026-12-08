@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meal 助手</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #f7f7f8; color: #1f2329;
+  }
+  header { padding: 14px 20px; border-bottom: 1px solid #e5e6eb; background: #fff; font-weight: 600; display: flex; align-items: center; gap: 16px; }
+  header span { font-weight: 400; color: #86909c; font-size: 13px; }
+  header nav { margin-left: auto; display: flex; gap: 16px; font-weight: 400; font-size: 14px; }
+  header a, header button.link { color: #4d6bfe; text-decoration: none; background: none; border: none; font: inherit; cursor: pointer; padding: 0; }
+
+  #chat { flex: 1; overflow-y: auto; padding: 24px 0; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  .msg { display: flex; margin-bottom: 20px; }
+  .msg.user { justify-content: flex-end; }
+  .bubble { max-width: 85%; padding: 10px 14px; border-radius: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+  .user .bubble { background: #4d6bfe; color: #fff; border-bottom-right-radius: 4px; }
+  .bot .bubble { background: #fff; border: 1px solid #e5e6eb; border-bottom-left-radius: 4px; }
+  .bubble img { display: block; max-width: 220px; max-height: 220px; border-radius: 8px; margin-bottom: 6px; }
+  .bubble.error { border-color: #f53f3f; color: #f53f3f; }
+  .empty { text-align: center; margin-top: 16vh; }
+  .empty h1 { font-size: 26px; font-weight: 600; margin: 0 0 8px; }
+  .empty p { color: #86909c; margin: 0 0 28px; font-size: 14px; }
+  .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; text-align: left; }
+  .cards button { font: inherit; text-align: left; padding: 12px 14px; border: 1px solid #e5e6eb; border-radius: 12px; background: #fff; color: #1f2329; cursor: pointer; }
+  .cards button:hover { border-color: #4d6bfe; background: #f7f8ff; }
+  .cards b { display: block; font-weight: 500; font-size: 14px; }
+  .cards span { display: block; font-size: 12px; color: #86909c; margin-top: 2px; }
+  @media (max-width: 560px) { .cards { grid-template-columns: 1fr; } .empty { margin-top: 8vh; } }
+
+  .tools { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; white-space: normal; }
+  .tool { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #f2f3f5; color: #4e5969; }
+  .tool.write { background: #e8f3ff; color: #165dff; }
+  .tool.fail { background: #ffece8; color: #f53f3f; }
+  .confirm { margin-top: 10px; padding: 10px 12px; border: 1px solid #ffcf8b; background: #fffaf2; border-radius: 10px; white-space: normal; }
+  .confirm .title { font-size: 13px; font-weight: 600; color: #d25f00; margin-bottom: 6px; }
+  .confirm .item { white-space: pre-wrap; font-size: 14px; padding: 6px 0; }
+  .confirm .item + .item { border-top: 1px dashed #f5d7ad; }
+  .confirm .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .confirm button { font: inherit; font-size: 13px; padding: 5px 14px; border-radius: 8px; border: 1px solid #dcdfe6; background: #fff; color: #1f2329; cursor: pointer; }
+  .confirm button.ok { background: #4d6bfe; border-color: #4d6bfe; color: #fff; }
+  .confirm button.no { color: #f53f3f; }
+  .confirm button:disabled { opacity: .5; cursor: not-allowed; }
+  .confirm .result { font-size: 13px; color: #86909c; margin-top: 6px; }
+  .meta { font-size: 12px; color: #86909c; margin-top: 6px; white-space: normal; }
+  details { margin-top: 6px; font-size: 12px; white-space: normal; }
+  details pre { background: #f7f8fa; padding: 8px; border-radius: 6px; overflow-x: auto; max-height: 320px; white-space: pre; }
+
+  .dots span { display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: #c9cdd4; animation: blink 1.2s infinite; }
+  .dots span:nth-child(2) { animation-delay: .2s; } .dots span:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .3; } 40% { opacity: 1; } }
+
+  footer { padding: 12px 0 20px; }
+  .composer { background: #fff; border: 1px solid #dcdfe6; border-radius: 16px; padding: 10px 12px; box-shadow: 0 2px 8px rgba(0,0,0,.04); }
+  .composer.drag { border-color: #4d6bfe; background: #f2f5ff; }
+  #previews { display: flex; gap: 10px; flex-wrap: wrap; }
+  #previews:not(:empty) { margin-bottom: 8px; }
+  .pv { position: relative; width: 64px; }
+  .pv img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; }
+  .pv button { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%; border: none; background: #1f2329; color: #fff; cursor: pointer; font-size: 12px; line-height: 20px; padding: 0; }
+  textarea { width: 100%; border: none; outline: none; resize: none; font: inherit; font-size: 15px; min-height: 24px; max-height: 200px; background: transparent; }
+  .bar { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
+  .bar .tip { font-size: 12px; color: #86909c; }
+  .btn { border: none; border-radius: 50%; width: 34px; height: 34px; cursor: pointer; font-size: 16px; }
+  #attach { background: #f2f3f5; }
+  #send { background: #4d6bfe; color: #fff; }
+  #send:disabled { background: #c9cdd4; cursor: not-allowed; }
+  @media (max-width: 560px) { header span { display: none; } .bar .tip { display: none; } }
+</style>
+</head>
+<body>
+<header>Meal 助手
+  <nav><button class="link" id="reset">新对话</button><a href="/pantry">食材仓库</a><a href="/test">识别测试</a></nav>
+</header>
+
+<div id="chat"><div class="wrap" id="list">
+</div></div>
+
+<footer><div class="wrap">
+  <div class="composer" id="composer">
+    <div id="previews"></div>
+    <textarea id="input" rows="1" placeholder="给 Meal 助手发消息"></textarea>
+    <div class="bar">
+      <div>
+        <button class="btn" id="attach" title="上传图片">📎</button>
+        <input type="file" id="file" accept="image/*" multiple hidden>
+      </div>
+      <span class="tip">Enter 发送 · Shift+Enter 换行</span>
+      <button class="btn" id="send" title="发送" disabled>↑</button>
+    </div>
+  </div>
+</div></footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const input = $("input"), send = $("send"), fileInput = $("file"), list = $("list");
+const WRITE_TOOLS = new Set(["pantry_add", "pantry_consume", "pantry_update", "pantry_delete"]);
+const TOOL_LABEL = {
+  pantry_list: "查库存", pantry_batches: "查批次", recognize_image: "识别图片",
+  pantry_add: "入库", pantry_consume: "消耗", pantry_update: "修改", pantry_delete: "删除",
+};
+let images = [];        // 待发送的图片 File
+let sessionId = null;   // 服务端会话（多轮对话 + 图片）
+let busy = false;
+let openConfirm = null;  // 还没回复的确认卡片：用户直接发新消息时，服务端当作拒绝
+// 调试信息（轮数、耗时、工具调用详情）只在 URL 带 ?debug=1 时显示
+const DEBUG = new URLSearchParams(location.search).get("debug") === "1";
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function refresh() {
+  send.disabled = busy || (!input.value.trim() && !images.length);
+  input.style.height = "auto";
+  input.style.height = input.scrollHeight + "px";
+}
+
+function addImages(files) {
+  for (const f of files) if (f && f.type.startsWith("image/")) images.push(f);
+  fileInput.value = "";
+  renderPreviews();
+}
+
+function renderPreviews() {
+  const box = $("previews");
+  box.innerHTML = "";
+  images.forEach((f, i) => {
+    const d = document.createElement("div");
+    d.className = "pv";
+    d.innerHTML = `<img src="${URL.createObjectURL(f)}" alt=""><button title="移除">✕</button>`;
+    d.querySelector("button").onclick = () => { images.splice(i, 1); renderPreviews(); };
+    box.appendChild(d);
+  });
+  refresh();
+}
+
+function addMsg(role, build) {
+  $("empty")?.remove();
+  const row = document.createElement("div");
+  row.className = "msg " + role;
+  const b = document.createElement("div");
+  b.className = "bubble";
+  build(b);
+  row.appendChild(b);
+  list.appendChild(row);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return b;
+}
+
+function toolSummary(t) {
+  const a = t.arguments || {};
+  if (t.name === "pantry_add" && a.items) return a.items.map(i => i.name).join("、");
+  if (t.name === "pantry_consume") return a.name + (a.quantity != null ? " " + a.quantity + (a.unit || "") : " 全部");
+  if (t.name === "recognize_image") return a.image_id;
+  if (a.id != null) return "#" + a.id;
+  return "";
+}
+
+function renderReply(b, data) {
+  const waiting = data.status === "needs_approval";
+  b.textContent = data.answer || (waiting ? "" : "（没有回答）");
+  const calls = data.tool_calls || [];
+  if (calls.length) {
+    const tools = document.createElement("div");
+    tools.className = "tools";
+    tools.innerHTML = calls.map(t => {
+      const cls = !t.ok ? "fail" : WRITE_TOOLS.has(t.name) ? "write" : "";
+      const s = toolSummary(t);
+      return `<span class="tool ${cls}" title="${esc(t.error || "")}">${t.ok ? "" : "✕ "}${esc(TOOL_LABEL[t.name] || t.name)}${s ? " · " + esc(s) : ""}</span>`;
+    }).join("");
+    b.appendChild(tools);
+  }
+  if (waiting) renderConfirm(b, data.pending || []);
+  if (!DEBUG) return;
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = `${data.turns} 轮 · ${calls.length} 次工具调用 · ${(data.elapsed_ms / 1000).toFixed(1)}s`
+    + (data.status !== "success" ? " · " + data.status : "");
+  b.appendChild(meta);
+  const det = document.createElement("details");
+  det.innerHTML = `<summary>工具调用详情</summary><pre>${esc(JSON.stringify(calls, null, 2))}</pre>`;
+  if (calls.length) b.appendChild(det);
+}
+
+// 改库存前的确认卡片。说明文字由服务端根据实际参数生成，不是模型的原话
+function renderConfirm(b, pending) {
+  const box = document.createElement("div");
+  box.className = "confirm";
+  const always = pending.length && pending.every(p => p.can_always_allow);
+  box.innerHTML = `<div class="title">需要你确认</div>
+    ${pending.map(p => `<div class="item">${esc(p.confirm)}</div>`).join("")}
+    <div class="actions">
+      <button class="ok" data-d="allow">允许</button>
+      ${always ? '<button data-d="always">允许，本次对话不再询问</button>' : ""}
+      <button class="no" data-d="deny">拒绝</button>
+    </div>`;
+  b.appendChild(box);
+  const done = text => {
+    box.querySelector(".actions").remove();
+    box.insertAdjacentHTML("beforeend", `<div class="result">${esc(text)}</div>`);
+    if (openConfirm === done) openConfirm = null;
+  };
+  openConfirm = done;
+  box.querySelectorAll("button").forEach(btn => btn.onclick = () => decide(btn.dataset.d, done));
+}
+
+const DECISION_TEXT = { allow: "已允许", always: "已允许（本次对话不再询问）", deny: "已拒绝" };
+
+async function decide(decision, done) {
+  if (busy) return;
+  done(DECISION_TEXT[decision]);
+  await ask(() => api(`/api/agent/sessions/${sessionId}/approve`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision }),
+  }));
+}
+
+// 显示"思考中"气泡，执行请求，把结果渲染进去
+async function ask(request) {
+  busy = true; refresh();
+  const reply = addMsg("bot", b => b.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>');
+  try {
+    const data = await request();
+    sessionId = data.session_id;
+    renderReply(reply, data);
+  } catch (e) {
+    reply.classList.add("error");
+    reply.textContent = "出错了：" + e.message;
+  }
+  busy = false; refresh(); input.focus();
+  $("chat").scrollTop = $("chat").scrollHeight;
+}
+
+async function api(url, opts) {
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || res.statusText);
+  return data;
+}
+
+async function submit(textOverride) {
+  const text = (textOverride ?? input.value).trim(), imgs = images;
+  if (busy || (!text && !imgs.length)) return;
+
+  addMsg("user", b => {
+    for (const f of imgs) { const el = new Image(); el.src = URL.createObjectURL(f); b.appendChild(el); }
+    if (text) b.appendChild(document.createTextNode(text));
+  });
+  input.value = ""; images = []; renderPreviews();
+  openConfirm?.("没有确认，未执行");
+
+  await ask(async () => {
+    // 先把图片传到会话里拿编号，再发消息
+    const imageIds = [];
+    for (const f of imgs) {
+      const fd = new FormData();
+      fd.append("file", f);
+      if (sessionId) fd.append("session_id", sessionId);
+      const up = await api("/api/agent/images", { method: "POST", body: fd });
+      sessionId = up.session_id;
+      imageIds.push(up.image_id);
+    }
+    return api("/api/agent/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text, session_id: sessionId, image_ids: imageIds }),
+    });
+  });
+}
+
+$("reset").onclick = async () => {
+  if (sessionId) fetch("/api/agent/sessions/" + sessionId, { method: "DELETE" }).catch(() => {});
+  sessionId = null;
+  openConfirm = null;
+  renderWelcome();
+  input.focus();
+};
+
+input.addEventListener("input", refresh);
+input.addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+});
+send.onclick = () => submit();
+$("attach").onclick = () => fileInput.click();
+fileInput.onchange = () => addImages(fileInput.files);
+// 欢迎页：几种典型用法，点一下直接发送
+const SUGGESTIONS = [
+  ["今晚做什么菜？", "根据家里现有的食材出主意"],
+  ["西红柿炒蛋怎么做才好吃？", "问做法、火候、替代食材"],
+  ["刚买了两个西红柿和一盒鸡蛋", "帮你记到家里的食材里"],
+  ["有什么快过期了？", "查库存、数量和保质期"],
+];
+function renderWelcome() {
+  list.innerHTML = `<div class="empty" id="empty">
+    <h1>有什么可以帮你？</h1>
+    <p>聊做菜、查库存、记食材都可以，也能发图片</p>
+    <div class="cards">${SUGGESTIONS.map(([t, d]) =>
+      `<button data-prompt="${esc(t)}"><b>${esc(t)}</b><span>${esc(d)}</span></button>`).join("")}</div>
+  </div>`;
+  list.querySelectorAll(".cards button").forEach(b => b.onclick = () => submit(b.dataset.prompt));
+}
+renderWelcome();
+
+input.addEventListener("paste", e => {
+  const fs = [...e.clipboardData.files].filter(f => f.type.startsWith("image/"));
+  if (fs.length) { e.preventDefault(); addImages(fs); }
+});
+const composer = $("composer");
+document.addEventListener("dragover", e => { e.preventDefault(); composer.classList.add("drag"); });
+document.addEventListener("dragleave", e => { if (!e.relatedTarget) composer.classList.remove("drag"); });
+document.addEventListener("drop", e => {
+  e.preventDefault(); composer.classList.remove("drag");
+  addImages(e.dataTransfer.files);
+});
+input.focus();
+</script>
+</body>
+</html>

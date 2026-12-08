@@ -11,13 +11,16 @@ from __future__ import annotations
 import json
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, TypeVar
 
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
-    from ..database import Pantry
+    from ..database import Pantry, ShelfLifeBook
+    from .permissions import Approvals
+    from ..ingredients import Ingredient
+    from ..shelf_life import Estimator
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -39,6 +42,15 @@ class ToolContext:
 
     pantry_provider: Callable[[], "Pantry"] | None = None
     request_id: str = ""
+    # 入库时自动估算保质期用：保质期表 + 估算器（表里没有的食材问谁）。不配则不自动估算。
+    shelf_life_provider: Callable[[], "ShelfLifeBook"] | None = None
+    estimator: "Estimator | None" = None
+    # 用户在本次会话里上传的图片：{图片编号: 字节}。工具只按编号取，模型看不到图片内容。
+    images: dict[str, bytes] = field(default_factory=dict)
+    # 图片 → 食材 的识别函数（默认本地 YOLO），测试时换成假的
+    image_recognizer: Callable[[bytes], list["Ingredient"]] | None = None
+    # 本会话里用户做过的确认。有它时，需要确认的调用不会直接被拒绝，而是暂停等用户（见 permissions.py）
+    approvals: "Approvals | None" = None
 
     @property
     def pantry(self) -> "Pantry":
@@ -76,6 +88,10 @@ class ToolResult:
     arguments: dict[str, Any] | None = None   # 校验后的参数；校验失败时为 None
     truncated: bool = False
     duration_ms: int = 0
+    # 需要用户确认、还没执行：agent 循环据此暂停。confirm 是给用户看的操作说明
+    pending: bool = False
+    confirm: str | None = None
+    can_always_allow: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -120,6 +136,11 @@ class Tool(ABC, Generic[I, O]):
     def to_model_text(self, output: O) -> str:
         """把输出转成给模型看的文字。默认是紧凑 JSON，子类可以改成更省 token 的格式。"""
         return json.dumps(output.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":"))
+
+    def describe(self, args: I, ctx: ToolContext) -> str:
+        """请用户确认时显示的一句话，说清楚要做什么。由服务端根据校验后的参数生成，
+        不用模型自己的描述——用户确认的是"实际会执行什么"。子类应该改写成人话。"""
+        return f"{self.name}：{json.dumps(args.model_dump(mode='json'), ensure_ascii=False)}"
 
     def schema(self) -> dict[str, Any]:
         """OpenAI / DeepSeek 兼容的 function 定义。"""

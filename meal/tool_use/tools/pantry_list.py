@@ -48,6 +48,9 @@ class PantryListTool(Tool[PantryListInput, PantryListOutput]):
     read_only = True
     destructive = False
 
+    def describe(self, args: PantryListInput, ctx: ToolContext) -> str:
+        return f"查看库存：{args.category or '全部分类'}"
+
     def run(self, args: PantryListInput, ctx: ToolContext) -> PantryListOutput:
         try:
             rows = ctx.pantry.stock(category=args.category)

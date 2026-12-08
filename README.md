@@ -97,14 +97,30 @@ docker compose down -v        # 删除容器和全部数据
 python -m meal image fruits.jpg --save detected.jpg
 python -m meal text "两个番茄、半斤五花肉、几个鸡蛋"
 python -m meal ask "三天内要吃掉什么？"
+python -m meal ask "刚买了两斤土豆、一盒牛奶"          # agent 直接入库
+python -m meal ask "存进去" --image fruits.jpg         # 附图片，可重复 --image
 python -m unittest discover -s tests -t .
 ```
 
-可选环境变量：`MEAL_YOLO_WEIGHTS`（权重路径）、`MEAL_YOLO_CONF`（置信度阈值，默认 0.3）、`MEAL_TEXT_MODEL`、`MEAL_REQUEST_TIMEOUT`、`MEAL_AGENT_MODEL`（默认 deepseek-flash）、`MEAL_AGENT_THINKING`（设为 1 开启思考，默认关）、`MEAL_AGENT_MAX_TURNS`（默认 5）、`MEAL_SHELF_LIFE_MODEL`（保质期估算用的模型，默认 deepseek-flash）。
+可选环境变量：`MEAL_YOLO_WEIGHTS`（权重路径）、`MEAL_YOLO_CONF`（置信度阈值，默认 0.3）、`MEAL_TEXT_MODEL`、`MEAL_REQUEST_TIMEOUT`、`MEAL_AGENT_MODEL`（默认 deepseek-flash）、`MEAL_AGENT_THINKING`（设为 1 开启思考，默认关）、`MEAL_AGENT_MAX_TURNS`（默认 8）、`MEAL_DB_CONNECT_TIMEOUT`（连数据库超时秒数，默认 5）、`MEAL_SHELF_LIFE_MODEL`（保质期估算用的模型，默认 deepseek-flash）。
 
-## 第三步：Agent 用工具查库存
+## 第三步：Agent 用工具管理库存
 
-模型自己决定什么时候调用工具查数据库，再根据查询结果回答。目前只有一个只读工具 `pantry_list`，还不生成菜谱。
+模型自己决定什么时候调用哪个工具，在对话里查询、入库、消耗、修改食材。还不生成菜谱。
+
+页面：http://localhost:8000/agent （多轮对话，可附图片；每条回复下面列出调用了哪些工具，可展开看参数和结果）。
+
+| 工具 | 只读 | 作用 |
+|---|---|---|
+| `pantry_list` | ✓ | 按 名称+单位 汇总库存（有什么、有多少） |
+| `pantry_batches` | ✓ | 按批次查，带 id、保质期、剩余天数；可筛 N 天内过期 |
+| `recognize_image` | ✓ | 识别本次会话上传的图片（本地 YOLO），只识别不入库 |
+| `pantry_add` | | 入库；不填保质期时和 `POST /api/pantry` 一样自动估算并补充保质期表 |
+| `pantry_consume` | | 用掉，先过期先扣；返回扣完后还剩多少 |
+| `pantry_update` | | 纠正某一批录错的信息（按 id） |
+| `pantry_delete` | | 删除某一批（按 id）；提示词要求模型先向用户确认 |
+
+改库存的工具在 `build_agent()` 里通过 `PermissionPolicy(allow=PANTRY_WRITE_TOOLS)` 放行；要收紧（比如删除必须经过确认界面），把它们挪进 `ask` / `deny` 即可，工具和循环都不用改。
 
 工具层在 [meal/tool_use/](meal/tool_use/)，结构参照 Claude Code：
 
@@ -112,7 +128,7 @@ python -m unittest discover -s tests -t .
 |---|---|
 | `base.py` | `Tool` 基类（名称、说明、Pydantic 输入/输出、`read_only` / `destructive` 标记）、`ToolCall`、`ToolContext`、`ToolResult` |
 | `registry.py` | 登记工具，导出给模型的 schema（支持 `pantry_*` 这样的通配符） |
-| `permissions.py` | 权限：deny → ask → allow；默认只读工具放行，其他需要用户确认（目前没有确认界面，一律拒绝） |
+| `permissions.py` | 权限：deny → ask → allow；默认只读工具放行，其他需要用户确认（没有确认回调时拒绝）；agent 默认配置对改库存的工具放行 |
 | `hooks.py` | 执行前（可拦截）/ 执行后（日志）钩子 |
 | `executor.py` | 唯一执行入口：查找 → 校验 → 钩子 → 权限 → 执行 → 截断 → 钩子 |
 | `tools/` | 具体工具，新增工具写在这里并加进 `BUILTIN_TOOLS` |
@@ -121,6 +137,14 @@ python -m unittest discover -s tests -t .
 
 agent 循环在 [meal/agent/](meal/agent/)，只认识模型接口和 `ToolExecutor`，加工具不用改循环。
 
-`pantry_list` 按 名称+单位 汇总数量，可按分类筛选，暂不考虑保质期；不支持按名称搜索：库里可能是"西红柿"而用户问"番茄"，交给模型自己对照。
+`pantry_list` 按 名称+单位 汇总数量，可按分类筛选，不含保质期（保质期用 `pantry_batches` 查）；不支持按名称搜索：库里可能是"西红柿"而用户问"番茄"，交给模型自己对照。
 
-API：`POST /api/agent/chat` `{"message": "..."}`，返回 `answer`、`status`（`success` / `error_max_turns`）和 `tool_calls`（每次调用的参数和结果）。需要 `DEEPSEEK_API_KEY`。
+API（需要 `DEEPSEEK_API_KEY`）：
+
+| 接口 | 说明 |
+|---|---|
+| `POST /api/agent/chat` | `{"message": "...", "session_id": "可选", "image_ids": ["img1"]}`；返回 `session_id`、`answer`、`status`（`success` / `error_max_turns`）和 `tool_calls`（每次调用的参数和结果）。带上 `session_id` 就是多轮对话 |
+| `POST /api/agent/images` | multipart：`file`，可选 `session_id`；返回 `session_id` 和 `image_id`，之后在 chat 的 `image_ids` 里引用 |
+| `DELETE /api/agent/sessions/{id}` | 清空会话 |
+
+会话（对话历史 + 图片）存在进程内存里，服务重启就没了（见 [sessions.py](meal/agent/sessions.py)）。

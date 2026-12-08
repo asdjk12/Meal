@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import OperationalError
 
 from meal.database import Pantry
-from meal.tool_use import (FatalToolError, Hooks, PermissionPolicy, Tool, ToolCall, ToolContext,
+from meal.tool_use import (Approvals, FatalToolError, Hooks, PermissionPolicy, Tool, ToolCall, ToolContext,
                            ToolError, ToolExecutor, ToolRegistry, default_registry)
 
 # ---------- 测试用的假工具 ----------
@@ -149,6 +149,22 @@ class PermissionTest(unittest.TestCase):
         self.assertEqual(asked, ["write_something"])
         self.assertIn("用户拒绝", self.run_call(no, "write_something").error)
 
+    def test_approvals_pause_then_decide(self):
+        p = PermissionPolicy(always_ask=["write_*"])
+        self.ctx.approvals = Approvals()
+        r = self.run_call(p, "write_something")
+        self.assertTrue(r.pending)
+        self.assertFalse(r.can_always_allow)
+        self.assertIn("write_something", r.confirm)
+        self.ctx.approvals.decisions[r.call_id] = True
+        self.assertTrue(self.run_call(p, "write_something").ok)
+        self.ctx.approvals.decisions[r.call_id] = False
+        self.assertIn("用户拒绝", self.run_call(p, "write_something").error)
+        # always_ask 里的工具，一律允许也不算数
+        self.ctx.approvals = Approvals(always_allow={"write_something"})
+        self.assertTrue(self.run_call(p, "write_something").pending)
+        self.assertTrue(self.run_call(PermissionPolicy(), "write_something").ok)
+
     def test_rule_order_deny_ask_allow(self):
         p = PermissionPolicy(allow=["*"], deny=["echo"])
         self.assertFalse(self.run_call(p, "echo").ok)              # deny 优先于 allow
@@ -204,9 +220,10 @@ class PantryListTest(unittest.TestCase):
         self.assertEqual(rows, [("葱", "把", None), ("猪肉", "克", 200), ("猪肉", "斤", 1), ("鸡蛋", "个", 10)])
         self.assertEqual(r.data["items"][-1]["notes"], ["土鸡蛋"])
         self.assertEqual(r.data["count"], 4)
+        # pantry_list 只管"有什么、有多少"；保质期由 pantry_batches 负责
         for word in ("expire", "days_left", "today"):
             self.assertNotIn(word, r.model_text)
-            self.assertNotIn(word, json.dumps(default_registry().schemas()))
+            self.assertNotIn(word, json.dumps(default_registry().schemas(["pantry_list"])))
 
     def test_category_filter(self):
         self.pantry.add("牛奶", 1, "盒", "蛋奶")

@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image
@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
 from .agent import build_agent
+from .agent.sessions import Session, SessionStore
 from .deepseek_client import DeepSeekError
 from .ingredients import parse_from_text, recognize_from_image_with_preview
 from .database import Pantry, ShelfLifeBook, item_to_dict, shelf_life_to_dict
@@ -46,6 +47,13 @@ class TextIn(BaseModel):
 
 @app.get("/")
 def index() -> FileResponse:
+    """首页就是 Meal 助手（对话）。"""
+    return FileResponse(STATIC_DIR / "agent.html")
+
+
+@app.get("/test")
+def recognize_test_page() -> FileResponse:
+    """食材识别测试页（文字 → DeepSeek、图片 → YOLO），开发调试用，会显示原始 JSON。"""
     return FileResponse(STATIC_DIR / "index.html")
 
 
@@ -230,10 +238,12 @@ def _bad_request(fn):
         raise HTTPException(400, str(e))
 
 
-# ---------- Agent：模型通过工具查库存后回答 ----------
+# ---------- Agent：对话里查询、入库、消耗、修改食材 ----------
 
 class AgentChatIn(BaseModel):
-    message: str = Field(min_length=1, max_length=2000)
+    message: str = Field(default="", max_length=2000)
+    session_id: str | None = Field(default=None, description="不传 = 新开一个会话；响应里会返回")
+    image_ids: list[str] = Field(default_factory=list, description="本条消息附带的图片（先调 /api/agent/images 上传）")
 
 
 @lru_cache(maxsize=1)
@@ -241,13 +251,99 @@ def get_agent():
     return build_agent()
 
 
-@app.post("/api/agent/chat")
-def agent_chat(body: AgentChatIn) -> dict:
-    """单轮对话。返回回答和每次工具调用的记录（tool_calls），方便核对模型查了什么。"""
-    ctx = ToolContext(pantry_provider=get_pantry)
+@lru_cache(maxsize=1)
+def get_sessions() -> SessionStore:
+    return SessionStore()
+
+
+def agent_context(session: Session, estimator: Estimator) -> ToolContext:
+    # 传 provider 而不是实例：只有模型真的调用仓库工具时才连数据库（"你好"不需要数据库）。
+    # 经过 dependency_overrides 取，测试时能换成内存数据库。
+    dep = lambda fn: app.dependency_overrides.get(fn, fn)
+    return ToolContext(pantry_provider=dep(get_pantry), shelf_life_provider=dep(get_shelf_life_book),
+                       estimator=estimator, images=session.images, approvals=session.approvals())
+
+
+def _run_agent(session: Session, fn) -> dict:
+    """跑一次 agent（新消息或确认后继续），按结果更新会话：暂停就存 pending，完成就存历史。
+    调用方要持有 session.lock。"""
     try:
-        return get_agent().run(body.message, ctx).to_dict()
+        result = fn()
     except FatalToolError as e:
         raise HTTPException(503, str(e))
     except DeepSeekError as e:
         raise HTTPException(502, str(e))
+    session.pending = result.paused
+    if result.paused is None:
+        session.set_history(result.history)
+    return {"session_id": session.id, **result.to_dict()}
+
+
+@app.get("/agent")
+def agent_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "agent.html")
+
+
+@app.post("/api/agent/images")
+async def agent_upload_image(file: UploadFile = File(...), session_id: str | None = Form(None),
+                             sessions: SessionStore = Depends(get_sessions)) -> dict:
+    """上传一张图片到会话，返回图片编号；之后在 /api/agent/chat 的 image_ids 里带上它。"""
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "图片为空")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "图片超过 20MB")
+    session = sessions.get_or_create(session_id)
+    return {"session_id": session.id, "image_id": session.add_image(data)}
+
+
+@app.post("/api/agent/chat")
+def agent_chat(body: AgentChatIn, sessions: SessionStore = Depends(get_sessions),
+               estimator: Estimator = Depends(get_estimator)) -> dict:
+    """多轮对话。返回回答、session_id 和每次工具调用的记录（tool_calls）。
+
+    status 为 needs_approval 时，pending 里是要用户确认的操作，用 /api/agent/sessions/{id}/approve 回复；
+    不回复直接发新消息，那些操作就当作没执行。"""
+    session = sessions.get_or_create(body.session_id)
+    missing = [i for i in body.image_ids if i not in session.images]
+    if missing:
+        raise HTTPException(400, f"会话里没有这些图片：{', '.join(missing)}，请重新上传")
+    text = " ".join(f"[图片 {i}]" for i in body.image_ids)
+    text = f"{text}\n{body.message.strip()}".strip()
+    if not text:
+        raise HTTPException(400, "消息不能为空")
+
+    with session.lock:   # 同一会话的请求排队，避免历史错乱
+        agent = get_agent()
+        history = agent.abandon(session.pending) if session.pending else session.history
+        return _run_agent(session, lambda: agent.run(text, agent_context(session, estimator), history=history))
+
+
+class ApproveIn(BaseModel):
+    decision: Literal["allow", "deny", "always"] = Field(
+        description="allow = 允许这次；deny = 拒绝；always = 允许，并且本会话里同类操作不再询问（删除除外）")
+
+
+@app.post("/api/agent/sessions/{session_id}/approve")
+def agent_approve(session_id: str, body: ApproveIn, sessions: SessionStore = Depends(get_sessions),
+                  estimator: Estimator = Depends(get_estimator)) -> dict:
+    """对暂停中的那一轮做决定（一次对这一轮所有待确认的操作生效），然后接着跑。返回格式同 /api/agent/chat。"""
+    session = sessions.get(session_id)
+    if session is None:
+        raise HTTPException(404, "会话不存在或已过期，请重新发消息")
+    with session.lock:
+        pending = session.pending
+        if pending is None:
+            raise HTTPException(409, "没有等待确认的操作（可能已经处理过了）")
+        ctx = agent_context(session, estimator)
+        for r in pending.waiting:
+            ctx.approvals.decisions[r.call_id] = body.decision != "deny"
+            if body.decision == "always" and r.can_always_allow:
+                session.always_allow.add(r.name)
+        return _run_agent(session, lambda: get_agent().resume(pending, ctx))
+
+
+@app.delete("/api/agent/sessions/{session_id}")
+def agent_reset(session_id: str, sessions: SessionStore = Depends(get_sessions)) -> dict:
+    """清空会话（对话历史和图片）。"""
+    return {"deleted": sessions.delete(session_id)}
