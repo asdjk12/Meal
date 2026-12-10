@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Float, Index, Integer, String, Text, func
+from sqlalchemy import JSON, Date, DateTime, Float, Index, Integer, String, Text, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -53,3 +53,26 @@ class ShelfLife(Base):
     source: Mapped[str] = mapped_column(String(16), default="llm")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ProfileEntry(Base):
+    """用户画像的一条：长期有效的饮食信息，每次对话都拼进 system prompt。
+
+    kind：
+    - restriction：硬约束（过敏、忌口、没有某种厨具），推荐时绝不能违反；
+      avoid 是要避开的具体食材名，meal_check 用它在代码里检查（如 对海鲜过敏 → 虾、蟹、贝）；
+    - preference：软偏好（口味、饮食目标、几口人、厨艺），只影响怎么选；
+    - staple：常备调料（油盐酱醋），不在库存里也默认家里有。
+    source = chat（对话里用户确认后记的）/ manual（接口或页面手动加的）。
+    """
+
+    __tablename__ = "profile_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(String(100))
+    avoid: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(16), default="chat")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_profile_kind", "kind"),)

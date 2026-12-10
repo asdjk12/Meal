@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, TypeVar
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
-    from ..database import Pantry, ShelfLifeBook
+    from ..database import Pantry, ProfileBook, ShelfLifeBook
     from .permissions import Approvals
     from ..ingredients import Ingredient
     from ..shelf_life import Estimator
@@ -51,6 +51,8 @@ class ToolContext:
     image_recognizer: Callable[[bytes], list["Ingredient"]] | None = None
     # 本会话里用户做过的确认。有它时，需要确认的调用不会直接被拒绝，而是暂停等用户（见 permissions.py）
     approvals: "Approvals | None" = None
+    # 用户画像（过敏、偏好、常备调料）。agent 每次运行时拼进 system prompt，meal_check 用它检查硬约束
+    profile_provider: Callable[[], "ProfileBook"] | None = None
 
     @property
     def pantry(self) -> "Pantry":
@@ -58,6 +60,12 @@ class ToolContext:
         if self.pantry_provider is None:
             raise FatalToolError("没有配置食材仓库")
         return self.pantry_provider()
+
+    @property
+    def profile(self) -> "ProfileBook":
+        if self.profile_provider is None:
+            raise FatalToolError("没有配置用户画像")
+        return self.profile_provider()
 
 
 @dataclass

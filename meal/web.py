@@ -25,7 +25,7 @@ from .agent import build_agent
 from .agent.sessions import Session, SessionStore
 from .deepseek_client import DeepSeekError
 from .ingredients import parse_from_text, recognize_from_image_with_preview
-from .database import Pantry, ShelfLifeBook, item_to_dict, shelf_life_to_dict
+from .database import Pantry, ProfileBook, ShelfLifeBook, item_to_dict, profile_entry_to_dict, shelf_life_to_dict
 from .shelf_life import Estimator, estimate_with_llm, fill_expiry
 from .tool_use import FatalToolError, ToolContext
 
@@ -117,6 +117,11 @@ def get_pantry() -> Pantry:
 @lru_cache(maxsize=1)
 def get_shelf_life_book() -> ShelfLifeBook:
     return ShelfLifeBook(get_pantry().engine)
+
+
+@lru_cache(maxsize=1)
+def get_profile_book() -> ProfileBook:
+    return ProfileBook(get_pantry().engine)
 
 
 def get_estimator() -> Estimator:
@@ -230,6 +235,33 @@ def shelf_life_delete(name: str, book: ShelfLifeBook = Depends(get_shelf_life_bo
     return {"ok": True}
 
 
+# ---------- 用户画像 ----------
+
+class ProfileEntryIn(BaseModel):
+    kind: Literal["restriction", "preference", "staple"]
+    content: str = Field(min_length=1, max_length=100)
+    avoid: list[str] = Field(default_factory=list, max_length=30)
+
+
+@app.get("/api/profile")
+def profile_list(book: ProfileBook = Depends(get_profile_book)) -> dict:
+    return {"items": [profile_entry_to_dict(e) for e in book.list()]}
+
+
+@app.post("/api/profile")
+def profile_add(body: ProfileEntryIn, book: ProfileBook = Depends(get_profile_book)) -> dict:
+    """手动加一条（source=manual）。内容相同的已存在就合并 avoid。"""
+    return profile_entry_to_dict(_bad_request(
+        lambda: book.add(body.kind, body.content, body.avoid, source="manual")))
+
+
+@app.delete("/api/profile/{entry_id}")
+def profile_delete(entry_id: int, book: ProfileBook = Depends(get_profile_book)) -> dict:
+    if book.remove(entry_id) is None:
+        raise HTTPException(404, "画像里没有这一条")
+    return {"ok": True}
+
+
 def _bad_request(fn):
     """仓库层参数校验失败（ValueError）转成 400。"""
     try:
@@ -261,6 +293,7 @@ def agent_context(session: Session, estimator: Estimator) -> ToolContext:
     # 经过 dependency_overrides 取，测试时能换成内存数据库。
     dep = lambda fn: app.dependency_overrides.get(fn, fn)
     return ToolContext(pantry_provider=dep(get_pantry), shelf_life_provider=dep(get_shelf_life_book),
+                       profile_provider=dep(get_profile_book),
                        estimator=estimator, images=session.images, approvals=session.approvals())
 
 

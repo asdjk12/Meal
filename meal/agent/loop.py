@@ -19,7 +19,7 @@ from typing import Any, Literal
 from .. import config
 from ..tool_use import USER_DENIED, ToolCall, ToolContext, ToolExecutor, ToolResult
 from .llm import LLM
-from .prompts import system_prompt
+from .prompts import build_system_prompt
 
 Status = Literal["success", "error_max_turns", "needs_approval"]
 
@@ -84,7 +84,7 @@ class Agent:
             history: list[dict[str, Any]] | None = None) -> AgentResult:
         """history：之前几轮的消息（上一次 AgentResult.history），用于多轮对话。"""
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt()},
+            {"role": "system", "content": build_system_prompt(ctx)},
             *(history or []),
             {"role": "user", "content": user_text},
         ]

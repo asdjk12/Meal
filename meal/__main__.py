@@ -50,14 +50,16 @@ def _ask(question: str, image_paths: list[str]) -> None:
     from pathlib import Path
 
     from .agent import build_agent
-    from .database import Pantry, ShelfLifeBook
+    from .database import Pantry, ProfileBook, ShelfLifeBook
     from .deepseek_client import DeepSeekError
     from .shelf_life import estimate_with_llm
     from .tool_use import FatalToolError, ToolContext
 
     pantry = lru_cache(maxsize=1)(Pantry)
     images = {f"img{i}": Path(p).read_bytes() for i, p in enumerate(image_paths, 1)}
+    profile = lru_cache(maxsize=1)(lambda: ProfileBook(pantry().engine))
     ctx = ToolContext(pantry_provider=pantry, shelf_life_provider=lambda: ShelfLifeBook(pantry().engine),
+                      profile_provider=profile,
                       estimator=estimate_with_llm, images=images)
     text = " ".join(f"[图片 {i}]" for i in images) + "\n" + question if images else question
     try:

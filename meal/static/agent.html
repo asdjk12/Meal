@@ -25,6 +25,18 @@
   .bot .bubble { background: #fff; border: 1px solid #e5e6eb; border-bottom-left-radius: 4px; }
   .bubble img { display: block; max-width: 220px; max-height: 220px; border-radius: 8px; margin-bottom: 6px; }
   .bubble.error { border-color: #f53f3f; color: #f53f3f; }
+  /* 模型回复按 Markdown 渲染（文字 + 表格） */
+  .bubble.md { white-space: normal; }
+  .md p { margin: 0 0 8px; } .md p:last-child { margin-bottom: 0; }
+  .md ul, .md ol { margin: 0 0 8px; padding-left: 22px; }
+  .md .h { font-weight: 600; margin: 10px 0 4px; }
+  .md code { background: #f2f3f5; padding: 1px 4px; border-radius: 4px; font-size: 13px; }
+  .md hr { border: none; border-top: 1px solid #e5e6eb; margin: 10px 0; }
+  .md .tbl { overflow-x: auto; margin: 4px 0 10px; }
+  .md table { border-collapse: collapse; font-size: 14px; min-width: 100%; }
+  .md th, .md td { border: 1px solid #e5e6eb; padding: 6px 10px; text-align: left; vertical-align: top; }
+  .md th { background: #f7f8fa; font-weight: 600; white-space: nowrap; }
+  .md tbody tr:nth-child(even) td { background: #fbfbfc; }
   .empty { text-align: center; margin-top: 16vh; }
   .empty h1 { font-size: 26px; font-weight: 600; margin: 0 0 8px; }
   .empty p { color: #86909c; margin: 0 0 28px; font-size: 14px; }
@@ -101,10 +113,11 @@
 <script>
 const $ = id => document.getElementById(id);
 const input = $("input"), send = $("send"), fileInput = $("file"), list = $("list");
-const WRITE_TOOLS = new Set(["pantry_add", "pantry_consume", "pantry_update", "pantry_delete"]);
+const WRITE_TOOLS = new Set(["pantry_add", "pantry_consume", "pantry_update", "pantry_delete", "profile_update"]);
 const TOOL_LABEL = {
-  pantry_list: "查库存", pantry_batches: "查批次", recognize_image: "识别图片",
+  pantry_list: "查库存", pantry_batches: "查批次", recognize_image: "识别图片", meal_check: "核对方案",
   pantry_add: "入库", pantry_consume: "消耗", pantry_update: "修改", pantry_delete: "删除",
+  profile_update: "改画像",
 };
 let images = [];        // 待发送的图片 File
 let sessionId = null;   // 服务端会话（多轮对话 + 图片）
@@ -114,6 +127,50 @@ let openConfirm = null;  // 还没回复的确认卡片：用户直接发新消�
 const DEBUG = new URLSearchParams(location.search).get("debug") === "1";
 
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+// 极简 Markdown：先转义 HTML，再处理 表格、标题、列表、分隔线、段落 和 **加粗**、`代码`。
+// 不引第三方库；模型输出里的 HTML 一律当文字显示。
+function md(text) {
+  const lines = esc(text).split(/\r?\n/);
+  const inline = s => s.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  const cells = l => {
+    let t = l.trim();
+    if (t.startsWith("|")) t = t.slice(1);
+    if (t.endsWith("|")) t = t.slice(0, -1);
+    return t.split("|").map(c => inline(c.trim()));
+  };
+  const SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+  const LIST = /^\s*([-*•]|\d+[.)、])\s+/, HEAD = /^#{1,4}\s+(.*)$/, HR = /^\s*(-{3,}|\*{3,})\s*$/;
+  const isTable = i => lines[i].includes("|") && i + 1 < lines.length && SEP.test(lines[i + 1]);
+  const isBlock = i => HR.test(lines[i]) || HEAD.test(lines[i]) || LIST.test(lines[i]) || isTable(i);
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) { i++; continue; }
+    if (isTable(i)) {
+      const head = cells(l), rows = [];
+      i += 2;
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) rows.push(cells(lines[i++]));
+      out.push(`<div class="tbl"><table><thead><tr>${head.map(c => `<th>${c}</th>`).join("")}</tr></thead><tbody>`
+        + rows.map(r => `<tr>${head.map((_, k) => `<td>${r[k] ?? ""}</td>`).join("")}</tr>`).join("")
+        + "</tbody></table></div>");
+    } else if (HR.test(l)) {
+      out.push("<hr>"); i++;
+    } else if (HEAD.test(l)) {
+      out.push(`<div class="h">${inline(l.match(HEAD)[1])}</div>`); i++;
+    } else if (LIST.test(l)) {
+      const tag = /^\s*\d/.test(l) ? "ol" : "ul", items = [];
+      while (i < lines.length && LIST.test(lines[i])) items.push(inline(lines[i++].replace(LIST, "")));
+      out.push(`<${tag}>${items.map(x => `<li>${x}</li>`).join("")}</${tag}>`);
+    } else {
+      const para = [];
+      while (i < lines.length && lines[i].trim() && (para.length === 0 || !isBlock(i))) para.push(inline(lines[i++]));
+      out.push(`<p>${para.join("<br>")}</p>`);
+    }
+  }
+  return out.join("");
+}
 
 function refresh() {
   send.disabled = busy || (!input.value.trim() && !images.length);
@@ -158,13 +215,15 @@ function toolSummary(t) {
   if (t.name === "pantry_add" && a.items) return a.items.map(i => i.name).join("、");
   if (t.name === "pantry_consume") return a.name + (a.quantity != null ? " " + a.quantity + (a.unit || "") : " 全部");
   if (t.name === "recognize_image") return a.image_id;
+  if (t.name === "meal_check" && a.dishes) return a.dishes.map(d => d.name).join("、");
   if (a.id != null) return "#" + a.id;
   return "";
 }
 
 function renderReply(b, data) {
   const waiting = data.status === "needs_approval";
-  b.textContent = data.answer || (waiting ? "" : "（没有回答）");
+  if (data.answer) { b.classList.add("md"); b.innerHTML = md(data.answer); }
+  else b.textContent = waiting ? "" : "（没有回答）";
   const calls = data.tool_calls || [];
   if (calls.length) {
     const tools = document.createElement("div");

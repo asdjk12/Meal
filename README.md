@@ -106,7 +106,7 @@ python -m unittest discover -s tests -t .
 
 ## 第三步：Agent 用工具管理库存
 
-模型自己决定什么时候调用哪个工具，在对话里查询、入库、消耗、修改食材。还不生成菜谱。
+模型自己决定什么时候调用哪个工具，在对话里查询、入库、消耗、修改食材。推荐吃什么见第四步。
 
 页面：http://localhost:8000/agent （多轮对话，可附图片；每条回复下面列出调用了哪些工具，可展开看参数和结果）。
 
@@ -119,8 +119,15 @@ python -m unittest discover -s tests -t .
 | `pantry_consume` | | 用掉，先过期先扣；返回扣完后还剩多少 |
 | `pantry_update` | | 纠正某一批录错的信息（按 id） |
 | `pantry_delete` | | 删除某一批（按 id）；提示词要求模型先向用户确认 |
+| `meal_check` | ✓ | 推荐前核对方案（见第四步） |
+| `profile_update` | | 新增 / 删除用户画像条目（见第四步） |
 
-改库存的工具在 `build_agent()` 里通过 `PermissionPolicy(allow=PANTRY_WRITE_TOOLS)` 放行；要收紧（比如删除必须经过确认界面），把它们挪进 `ask` / `deny` 即可，工具和循环都不用改。
+权限在 `build_agent()` 里配置：只读的工具（`pantry_list`、`pantry_batches`、`recognize_image`、`meal_check`）直接放行；
+改数据的工具（`pantry_add` / `consume` / `update` / `delete`、`profile_update`）放在 `ask`，执行前由页面弹框确认；
+`pantry_delete` 和 `profile_update` 在 `always_ask` 里，每次都要确认，不能"本会话一律允许"。工具和循环都不用改。
+
+回复按 Markdown 渲染（[agent.html](meal/static/agent.html) 里的极简渲染器：表格、列表、加粗，先转义 HTML，不引第三方库）。
+推荐时模型先用一两句话给结论，再用表格对比方案（菜名 / 用到的库存 / 要买 / 耗时 / 亮点）。
 
 工具层在 [meal/tool_use/](meal/tool_use/)，结构参照 Claude Code：
 
@@ -148,3 +155,48 @@ API（需要 `DEEPSEEK_API_KEY`）：
 | `DELETE /api/agent/sessions/{id}` | 清空会话 |
 
 会话（对话历史 + 图片）存在进程内存里，服务重启就没了（见 [sessions.py](meal/agent/sessions.py)）。
+
+## 第四步：推荐吃什么（库存 + 本次要求 + 用户画像）
+
+菜由模型自己想（DeepSeek 熟悉家常菜，暂时不建菜谱库），但它会编：用库里没有的食材、数量不够、忘了用户过敏。
+所以流程是 **生成 → 代码核对 → 修改**：
+
+1. 模型用 `pantry_batches` 查库存和保质期；
+2. 从用户这次的话里提取要求（多久做好、几个人、能不能买菜……），结合用户画像想 2–3 个方案；
+3. 调用 `meal_check` 核对，有 problems 就改了再核对，没通过的方案不推荐；
+4. 回复方案、用到的快过期食材、要买什么、为什么适合。
+
+### 用户画像
+
+存在数据库的 `profile_entries` 表（代码在 [meal/database/profile.py](meal/database/profile.py)），每次运行 agent 都读出最新的拼进 system prompt
+（[prompts.py](meal/agent/prompts.py) 的 `build_system_prompt`），所以模型不用查、跨会话也记得。读画像失败不影响聊天，提示词里会说明画像暂时读不到。
+
+| kind | 含义 | 用法 |
+|---|---|---|
+| `restriction` | 硬约束：过敏、忌口、没有烤箱 | 绝不能违反；`avoid` 里的具体食材名由 `meal_check` 在代码里检查（子串匹配：花生 会命中 花生油） |
+| `preference` | 偏好：口味、饮食目标、几口人、厨艺 | 只影响怎么选 |
+| `staple` | 常备调料 | 库存里没有也默认家里有。空画像第一次打开时写入默认的 油、盐、糖、生抽…… 之后可以删改 |
+
+对话里用户说到长期信息（"我对海鲜过敏"）时模型调用 `profile_update` 记下，每次都弹框确认；只针对这一顿的要求不记。读画像不需要确认。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/profile` | 全部画像条目 |
+| `POST /api/profile` | 手动加一条：`{"kind": "restriction", "content": "对花生过敏", "avoid": ["花生"]}`（source=manual）；同类同内容的已存在就合并 avoid |
+| `DELETE /api/profile/{id}` | 删除一条 |
+
+### meal_check 查什么
+
+| 检查 | 结果 |
+|---|---|
+| `uses` 里的食材名不在库里 | problem，并给出库里相近的名称（番茄 / 西红柿 这类同义词由模型自己对照） |
+| 用量超过库里同单位的总量 | problem；单位不同（不换算）或库里数量没记就不核对 |
+| 菜名、uses、buy、staples 命中硬约束的 `avoid` | problem |
+| 用户要求只用家里的（`pantry_only`）却有 buy；超过 `max_minutes` | problem |
+| 用到已过期的批次；调料既不在常备调料里也不在库里 | warning（回复里要告诉用户） |
+| 3 天内过期的食材 | 列出来，并标明哪些方案用上了 |
+
+`together=true` 表示几个菜是同一顿一起做的，还会按总量核对库存；默认是几个备选方案任选其一。
+`servings`、`notes` 只记录，不核对。用户说"就做这个"时模型不会自动扣库存，会先问要不要扣（之后用 `pantry_consume`）。
+
+还没做（第二期）：记录吃过什么（`meal_log`）、做完一键扣库存、避免连续推荐同一道菜、从反馈里学偏好。

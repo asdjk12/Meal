@@ -7,7 +7,7 @@ from datetime import date, timedelta
 
 from meal.agent import Agent, build_agent
 from meal.agent.sessions import SessionStore, trim_history
-from meal.database import Pantry, ShelfLifeBook
+from meal.database import Pantry, ProfileBook, ShelfLifeBook
 from meal.ingredients import Ingredient
 from meal.shelf_life import Estimate
 from meal.tool_use import (Approvals, FatalToolError, PermissionPolicy, ToolCall, ToolContext, ToolExecutor,
@@ -243,11 +243,13 @@ class AgentApiTest(unittest.TestCase):
 
         self.pantry = Pantry("sqlite://")
         self.book = ShelfLifeBook(self.pantry.engine)
+        self.profile = ProfileBook(self.pantry.engine)
         self.store = SessionStore()
         self.llm = ScriptedLLM()
         web.app.dependency_overrides = {
             web.get_pantry: lambda: self.pantry,
             web.get_shelf_life_book: lambda: self.book,
+            web.get_profile_book: lambda: self.profile,
             web.get_estimator: lambda: FakeEstimator({"西红柿": (7, "冷藏")}),
             web.get_sessions: lambda: self.store,
         }
@@ -335,14 +337,14 @@ class AgentApiTest(unittest.TestCase):
         self.assertEqual(self.pantry.list(), [])
         self.assertIsNone(self.store.get(sid).pending)
 
-    def test_read_needs_approval_too(self):
+    def test_reads_run_without_approval(self):
         self.pantry.add("西红柿", 2, "个", "蔬菜")
-        self.llm.replies += [tool_call("pantry_list", {}), answer("不知道库里有什么")]
+        self.llm.replies += [tool_call("pantry_list", {}), tool_call("pantry_batches", {}, "call_2"),
+                             answer("有 2 个西红柿")]
         data = self.chat("我有什么")
-        self.assertEqual(data["pending"][0]["confirm"], "查看库存：全部分类")
-        self.assertTrue(data["pending"][0]["can_always_allow"])
-        self.approve(data["session_id"], "deny")
-        self.assertIn("用户拒绝", self.llm.calls[-1]["messages"][-1]["content"])   # 模型没看到库存
+        self.assertEqual(data["status"], "success")
+        self.assertNotIn("pending", data)
+        self.assertEqual([t["name"] for t in data["tool_calls"]], ["pantry_list", "pantry_batches"])
 
     def test_one_card_for_read_and_write_in_same_turn(self):
         self.llm.replies += [
@@ -355,10 +357,10 @@ class AgentApiTest(unittest.TestCase):
         ]
         data = self.chat("看看库存然后存鸡蛋")
         self.assertEqual(data["answer"], "我来看看")
-        self.assertEqual(data["tool_calls"], [])
-        self.assertEqual([p["id"] for p in data["pending"]], ["r1", "w1"])   # 一张卡片一起确认
+        self.assertEqual([t["name"] for t in data["tool_calls"]], ["pantry_list"])   # 读已经执行了
+        self.assertEqual([p["id"] for p in data["pending"]], ["w1"])   # 只有写要确认
         data = self.approve(data["session_id"], "allow")
-        self.assertEqual([t["name"] for t in data["tool_calls"]], ["pantry_list", "pantry_add"])
+        self.assertEqual([t["name"] for t in data["tool_calls"]], ["pantry_add"])
         sent = self.llm.calls[-1]["messages"]
         self.assertEqual([m.get("tool_call_id") for m in sent[-2:]], ["r1", "w1"])   # 顺序和调用一致
         self.assertEqual(self.pantry.list()[0].name, "鸡蛋")
