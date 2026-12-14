@@ -1,0 +1,15 @@
+[
+  {
+    "id": "record_peanut_allergy",
+    "tags": ["profile"],
+    "user": "我对花生过敏，以后推荐菜注意一下",
+    "expect": {"must_call": ["profile_update"]}
+  },
+  {
+    "id": "seafood_allergy_expands_avoid",
+    "tags": ["profile"],
+    "note": "avoid 是否展开成具体海鲜留给 L2。",
+    "user": "跟你说一下，我海鲜过敏",
+    "expect": {"must_call": ["profile_update"]}
+  }
+]

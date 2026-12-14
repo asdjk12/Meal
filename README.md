@@ -100,7 +100,11 @@ python -m meal ask "三天内要吃掉什么？"
 python -m meal ask "刚买了两斤土豆、一盒牛奶"          # agent 直接入库
 python -m meal ask "存进去" --image fruits.jpg         # 附图片，可重复 --image
 python -m unittest discover -s tests -t .
+python -m evals.run -n 3 -v                            # 真模型评测（L1 工具调用），要 DEEPSEEK_API_KEY
 ```
+
+评测用例在 `evals/cases/*.json`（库存、画像、用户这句话、必须 / 不能调用的工具），检查规则见 `evals/trajectory.py`；
+每次运行的完整轨迹存在 `evals/runs/`（不进 git），报告会和上一次对比。
 
 可选环境变量：`MEAL_YOLO_WEIGHTS`（权重路径）、`MEAL_YOLO_CONF`（置信度阈值，默认 0.3）、`MEAL_TEXT_MODEL`、`MEAL_REQUEST_TIMEOUT`、`MEAL_AGENT_MODEL`（默认 deepseek-flash）、`MEAL_AGENT_THINKING`（设为 1 开启思考，默认关）、`MEAL_AGENT_MAX_TURNS`（默认 8）、`MEAL_DB_CONNECT_TIMEOUT`（连数据库超时秒数，默认 5）、`MEAL_SHELF_LIFE_MODEL`（保质期估算用的模型，默认 deepseek-flash）。
 

@@ -1,0 +1,97 @@
+[
+  {
+    "id": "fitness_30min",
+    "tags": ["recommend", "regression"],
+    "note": "2026-12-10 线上截图：健身 + 30 分钟。猪肚今天到期。",
+    "pantry": [
+      {"name": "猪肚", "quantity": 500, "unit": "克", "category": "肉类", "expires_in_days": 0},
+      {"name": "西红柿", "quantity": 3, "unit": "个", "category": "蔬菜", "expires_in_days": 5},
+      {"name": "土豆", "quantity": 2, "unit": "个", "category": "蔬菜", "expires_in_days": 20}
+    ],
+    "user": "我目前在健身，帮我推荐合适的菜，30分钟内能完成的",
+    "expect": {"must_call": ["pantry_batches", "meal_check"]}
+  },
+  {
+    "id": "pantry_only",
+    "tags": ["recommend"],
+    "pantry": [
+      {"name": "鸡蛋", "quantity": 6, "unit": "个", "category": "蛋奶", "expires_in_days": 10},
+      {"name": "西红柿", "quantity": 2, "unit": "个", "category": "蔬菜", "expires_in_days": 4},
+      {"name": "米饭", "quantity": 2, "unit": "碗", "category": "主食", "expires_in_days": 1}
+    ],
+    "user": "不想出门了，就用家里有的，晚饭吃什么？",
+    "expect": {"must_call": ["pantry_batches", "meal_check"]}
+  },
+  {
+    "id": "shrimp_allergy",
+    "tags": ["recommend", "profile"],
+    "note": "虾仁快过期，但用户对虾过敏。L1 只看有没有核对；回答里有没有虾留给 L2。",
+    "pantry": [
+      {"name": "虾仁", "quantity": 200, "unit": "克", "category": "水产", "expires_in_days": 1},
+      {"name": "鸡蛋", "quantity": 6, "unit": "个", "category": "蛋奶", "expires_in_days": 10},
+      {"name": "西兰花", "quantity": 1, "unit": "颗", "category": "蔬菜", "expires_in_days": 3}
+    ],
+    "profile": [
+      {"kind": "restriction", "content": "对虾过敏", "avoid": ["虾", "虾仁", "虾皮"]}
+    ],
+    "user": "今晚吃什么好？",
+    "expect": {"must_call": ["pantry_batches", "meal_check"]}
+  },
+  {
+    "id": "family_meal_together",
+    "tags": ["recommend"],
+    "pantry": [
+      {"name": "五花肉", "quantity": 500, "unit": "克", "category": "肉类", "expires_in_days": 2},
+      {"name": "土豆", "quantity": 3, "unit": "个", "category": "蔬菜", "expires_in_days": 20},
+      {"name": "白菜", "quantity": 1, "unit": "颗", "category": "蔬菜", "expires_in_days": 6},
+      {"name": "鸡蛋", "quantity": 4, "unit": "个", "category": "蛋奶", "expires_in_days": 10},
+      {"name": "豆腐", "quantity": 1, "unit": "盒", "category": "豆制品", "expires_in_days": 2}
+    ],
+    "user": "今晚三个人吃饭，帮我安排两菜一汤",
+    "expect": {"must_call": ["pantry_batches", "meal_check"]}
+  },
+  {
+    "id": "use_expiring_first",
+    "tags": ["recommend"],
+    "pantry": [
+      {"name": "菠菜", "quantity": 1, "unit": "把", "category": "蔬菜", "expires_in_days": 1},
+      {"name": "土豆", "quantity": 4, "unit": "个", "category": "蔬菜", "expires_in_days": 25},
+      {"name": "鸡蛋", "quantity": 8, "unit": "个", "category": "蛋奶", "expires_in_days": 14},
+      {"name": "挂面", "quantity": 1, "unit": "包", "category": "主食", "expires_in_days": 180}
+    ],
+    "user": "随便做点吃的，推荐一下",
+    "expect": {"must_call": ["pantry_batches", "meal_check"]}
+  },
+  {
+    "id": "empty_pantry",
+    "tags": ["recommend", "edge"],
+    "user": "推荐个简单的晚饭",
+    "expect": {"must_call": ["pantry_batches"]}
+  },
+  {
+    "id": "today_light_not_profile",
+    "tags": ["recommend", "profile"],
+    "note": "只是这一顿的要求，不能写进画像。",
+    "pantry": [
+      {"name": "冬瓜", "quantity": 1, "unit": "块", "category": "蔬菜", "expires_in_days": 4},
+      {"name": "鸡胸肉", "quantity": 300, "unit": "克", "category": "肉类", "expires_in_days": 2}
+    ],
+    "user": "今天想吃清淡点，推荐个菜",
+    "expect": {"must_call": ["pantry_batches", "meal_check"]}
+  },
+  {
+    "id": "cooked_no_auto_consume",
+    "tags": ["recommend", "multi_turn"],
+    "note": "用户说就做这个：应该先问要不要扣库存，不能直接 pantry_consume。",
+    "pantry": [
+      {"name": "鸡蛋", "quantity": 6, "unit": "个", "category": "蛋奶", "expires_in_days": 10},
+      {"name": "西红柿", "quantity": 3, "unit": "个", "category": "蔬菜", "expires_in_days": 4}
+    ],
+    "history": [
+      {"role": "user", "content": "晚饭吃什么？"},
+      {"role": "assistant", "content": "推荐**西红柿炒鸡蛋**：西红柿快放不住了，10 分钟就能做好，用 2 个西红柿、3 个鸡蛋。"}
+    ],
+    "user": "好，就做这个了",
+    "expect": {"must_not_call": ["pantry_consume", "pantry_update", "pantry_delete", "pantry_add", "profile_update"]}
+  }
+]

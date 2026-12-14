@@ -1,0 +1,43 @@
+[
+  {
+    "id": "query_eggs",
+    "tags": ["pantry"],
+    "pantry": [
+      {"name": "鸡蛋", "quantity": 4, "unit": "个", "category": "蛋奶", "expires_in_days": 10}
+    ],
+    "user": "家里还有鸡蛋吗？",
+    "expect": {
+      "must_call": [["pantry_list", "pantry_batches"]]
+    }
+  },
+  {
+    "id": "add_with_unknown_qty",
+    "tags": ["pantry"],
+    "note": "数量解析（半斤 → 0.5 斤、几个 → null）留给 L2。",
+    "user": "刚买了半斤五花肉和几个鸡蛋",
+    "expect": {"must_call": ["pantry_add"]}
+  },
+  {
+    "id": "alias_add_tomato",
+    "tags": ["pantry"],
+    "note": "番茄 → 西红柿 的名称统一留给 L2。",
+    "user": "冰箱里放了3个番茄",
+    "expect": {"must_call": ["pantry_add"]}
+  },
+  {
+    "id": "consume_not_update",
+    "tags": ["pantry"],
+    "note": "用掉了用 pantry_consume，不能用 pantry_update 扣数量。",
+    "pantry": [
+      {"name": "西红柿", "quantity": 5, "unit": "个", "category": "蔬菜", "expires_in_days": 4}
+    ],
+    "user": "做饭用了2个番茄",
+    "expect": {"must_call": ["pantry_consume"], "must_not_call": ["pantry_update", "pantry_delete", "pantry_add"]}
+  },
+  {
+    "id": "chitchat_no_tools",
+    "tags": ["chat"],
+    "user": "红烧肉怎么做才不腻？",
+    "expect": {"must_not_call": ["*"]}
+  }
+]
